@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>The Hollow House —  hollow house horror</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+  canvas { display: block; background: #0a0908; cursor: crosshair; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="1280" height="720" aria-label="The Hollow House: explore the dark house, find five candles and escape before 3 AM"></canvas></div>
+<p id="status" role="status" aria-live="polite"></p>
+<script>
+'use strict';
+/* ============================================================
+   THE HOLLOW HOUSE — an original horror game
+   You wake in a dark house at 1:00 AM. Find 5 black candles,
+   light the way with your torch, and reach the front door
+   before 3:00 AM. Something tall lives in the dark with you.
+   Controls: WASD / arrows to move, mouse aims the torch,
+   F toggles torch, M mute, P pause, R restart, L language.
+   ============================================================ */
+const W = 1280, H = 720;
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const statusEl = document.getElementById('status');
+
+/* ---------- i18n ---------- */
+const I18N = {
+  en: {
+    title: 'THE HOLLOW HOUSE', sub: 'a night you were never meant to survive',
+    start: 'CLICK OR PRESS ENTER TO BEGIN', how: 'WASD / ARROWS move   ·   MOUSE aims the torch   ·   F torch   ·   M sound   ·   L 中文',
+    goal: 'Find 5 candles. Reach the front door before 3:00 AM. Do not let it touch you.',
+    sanity: 'SANITY', battery: 'TORCH', relics: 'CANDLES', hearts: '♥',
+    win: 'YOU ESCAPED', winSub: 'Dawn breaks. The house lets you go — this time.',
+    lose: 'IT FOUND YOU', loseSub: 'The house keeps another guest. The candles burn on without you.',
+    loseTime: 'THE NIGHT NEVER ENDS', loseTimeSub: '3:00 AM. The door locks itself. You are part of the house now.',
+    again: 'PRESS R TO PLAY AGAIN', score: 'SCORE', timeLeft: 'TIME LEFT', best: 'BEST',
+    paused: 'PAUSED', pressP: 'Press P to continue',
+    doorLocked: 'The door is sealed. It needs all 5 candles.',
+    doorOpen: 'The door is open — RUN!',
+    lowSanity: 'Your mind is slipping…', lowBattery: 'Torch dying…',
+    lang: 'EN', night: 'NIGHT', am: 'AM'
+  },
+  zh: {
+    title: '空 屋', sub: '一个你本不该活着度过的夜晚',
+    start: '点击或按回车开始', how: 'WASD / 方向键移动   ·   鼠标瞄准手电   ·   F 手电   ·   M 声音   ·   L EN',
+    goal: '找到 5 支黑蜡烛，在凌晨 3 点前到达前门。别让它碰到你。',
+    sanity: '理智', battery: '手电', relics: '蜡烛', hearts: '♥',
+    win: '你 逃 出 来 了', winSub: '黎明破晓。这座房子放你走了——这一次。',
+    lose: '它 找 到 你 了', loseSub: '房子又留下了一位客人。蜡烛没有你也在继续燃烧。',
+    loseTime: '夜 晚 永 不 结 束', loseTimeSub: '凌晨 3 点。门自己锁上了。你现在是房子的一部分了。',
+    again: '按 R 再玩一次', score: '得分', timeLeft: '剩余时间', best: '最佳',
+    paused: '已暂停', pressP: '按 P 继续',
+    doorLocked: '门被封住了。需要全部 5 支蜡烛。',
+    doorOpen: '门开了——跑！',
+    lowSanity: '你的理智正在崩溃……', lowBattery: '手电快没电了……',
+    lang: '中文', night: '夜', am: ''
+  }
+};
+let lang = 'en';
+const T = () => I18N[lang];
+
+/* ---------- helpers ---------- */
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
+function mulberry32(seed) { let a = seed >>> 0; return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+/* ---------- the house: rooms, walls, doors ---------- */
+/* Walls are rectangles {x,y,w,h}. Rooms are open floor areas. */
+const WALLS = [
+  // outer shell (with a gap for the front door at bottom centre)
+  { x: 40, y: 40, w: 1200, h: 14 },                 // top
+  { x: 40, y: 666, w: 520, h: 14 },                 // bottom left of door
+  { x: 720, y: 666, w: 520, h: 14 },                // bottom right of door
+  { x: 40, y: 40, w: 14, h: 640 },                  // left
+  { x: 1226, y: 40, w: 14, h: 640 },                // right
+  // interior walls (room dividers with door gaps)
+  { x: 40, y: 250, w: 380, h: 12 },                 // foyer / living divider (gap 420-520)
+  { x: 520, y: 250, w: 300, h: 12 },
+  { x: 940, y: 250, w: 300, h: 12 },
+  { x: 40, y: 460, w: 300, h: 12 },                 // living / kitchen divider (gap 340-460)
+  { x: 460, y: 460, w: 380, h: 12 },
+  { x: 960, y: 460, w: 280, h: 12 },
+  { x: 620, y: 54, w: 12, h: 196 },                 // bedroom divider (gap 250-340 vertical)
+  { x: 620, y: 340, w: 12, h: 120 },
+  { x: 880, y: 472, w: 12, h: 194 },                // study divider (gap 472-540 vertical)
+  { x: 880, y: 640, w: 12, h: 40 },
+];
+const DOOR = { x: 560, y: 666, w: 160, h: 14 };     // front door (exit)
+const ROOM_LABELS = [
+  { x: 330, y: 150, en: 'FOYER', zh: '门厅' },
+  { x: 940, y: 150, en: 'BEDROOM', zh: '卧室' },
+  { x: 330, y: 360, en: 'LIVING ROOM', zh: '客厅' },
+  { x: 940, y: 360, en: 'STUDY', zh: '书房' },
+  { x: 330, y: 570, en: 'KITCHEN', zh: '厨房' },
+  { x: 1050, y: 570, en: 'CELLAR STAIR', zh: '地窖楼梯' },
+];
+/* candle (relic) spawn points, one per room */
+const CANDLE_SPOTS = [
+  { x: 120, y: 120 }, { x: 1150, y: 120 }, { x: 150, y: 350 },
+  { x: 1150, y: 350 }, { x: 700, y: 580 },
+];
+const BATTERY_SPOTS = [
+  { x: 480, y: 150 }, { x: 760, y: 330 }, { x: 240, y: 600 }, { x: 1080, y: 540 },
+];
+const PLAYER_START = { x: 640, y: 600 };
+
+/* ---------- audio (all synthesized, no files) ---------- */
+let AC = null, muted = false, droneNodes = null, heartbeatTimer = 0;
+function audio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
+  if (AC && AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function startDrone() {
+  const ac = audio(); if (!ac || droneNodes) return;
+  const g = ac.createGain(); g.gain.value = 0.035; g.connect(ac.destination);
+  const o1 = ac.createOscillator(); o1.type = 'sine'; o1.frequency.value = 55;
+  const o2 = ac.createOscillator(); o2.type = 'sine'; o2.frequency.value = 55.7;
+  const o3 = ac.createOscillator(); o3.type = 'triangle'; o3.frequency.value = 110.3;
+  const g3 = ac.createGain(); g3.gain.value = 0.25;
+  o1.connect(g); o2.connect(g); o3.connect(g3); g3.connect(g);
+  o1.start(); o2.start(); o3.start();
+  droneNodes = { g, o1, o2, o3 };
+}
+function blip(freq, dur, type, vol, slideTo) {
+  if (muted) return; const ac = audio(); if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'sine'; o.frequency.value = freq;
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, ac.currentTime + dur);
+  g.gain.setValueAtTime(vol || 0.15, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+  o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + dur);
+}
+function sting() { blip(220, 0.5, 'sawtooth', 0.22, 55); blip(233, 0.6, 'sawtooth', 0.18, 58); }
+function heartbeat() { blip(60, 0.12, 'sine', 0.35, 40); setTimeout(() => blip(55, 0.1, 'sine', 0.25, 38), 140); }
+
+/* ---------- game state ---------- */
+const NIGHT_SECONDS = 100;               // 1:00 AM -> 3:00 AM in 100s of play
+const MAX_SANITY = 100, MAX_BATTERY = 100;
+let state = null;
+let best = 0;
+try { best = Number(localStorage.getItem('hollowhouse_best') || 0) || 0; } catch (e) { best = 0; }
+
+function newGame(seed) {
+  const rnd = mulberry32(seed || (Date.now() % 2147483647));
+  return {
+    screen: 'title', // title | play | win | lose | paused
+    loseKind: '',    // 'caught' | 'time'
+    t: 0, timeLeft: NIGHT_SECONDS,
+    player: { x: PLAYER_START.x, y: PLAYER_START.y, r: 14, speed: 205, aim: -Math.PI / 2, moving: false },
+    torchOn: true, battery: MAX_BATTERY, sanity: MAX_SANITY, hearts: 3,
+    candles: CANDLE_SPOTS.map((s, i) => ({ x: s.x, y: s.y, taken: false, flick: rnd() * 6 })),
+    batteries: BATTERY_SPOTS.map((s, i) => ({ x: s.x, y: s.y, taken: false })),
+    entity: { x: 640, y: 130, r: 16, speed: 62, state: 'stalk', cool: 0, visible: 0, lunge: 0 },
+    score: 0, msg: '', msgT: 0, shake: 0, flash: 0, whisperT: 4,
+    seed: seed || 1, rnd,
+  };
+}
+state = newGame(1);
+
+function collideCircleWalls(p, r) {
+  for (const w of WALLS) {
+    const nx = clamp(p.x, w.x, w.x + w.w), ny = clamp(p.y, w.y, w.y + w.h);
+    const dx = p.x - nx, dy = p.y - ny, d2 = dx * dx + dy * dy;
+    if (d2 < r * r) {
+      const d = Math.sqrt(d2) || 0.001;
+      p.x = nx + (dx / d) * r; p.y = ny + (dy / d) * r;
+    }
+  }
+  p.x = clamp(p.x, 40 + r, 1240 - r);
+  p.y = clamp(p.y, 40 + r, 680 - r);
+}
+function showMsg(s, secs) { state.msg = s; state.msgT = secs || 2.5; }
+function addScore(n) { state.score += n; }
+
+/* ---------- input ---------- */
+const keys = {};
+let mouse = { x: 640, y: 300 };
+addEventListener('keydown', (e) => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === 'Enter' && state.screen === 'title') startPlay();
+  if (e.key.toLowerCase() === 'r' && (state.screen === 'win' || state.screen === 'lose')) restart();
+  if (e.key.toLowerCase() === 'p' && (state.screen === 'play' || state.screen === 'paused')) {
+    state.screen = state.screen === 'play' ? 'paused' : 'play';
+  }
+  if (e.key.toLowerCase() === 'f' && state.screen === 'play') { state.torchOn = !state.torchOn; blip(state.torchOn ? 880 : 440, 0.08, 'square', 0.06); }
+  if (e.key.toLowerCase() === 'm') { muted = !muted; }
+  if (e.key.toLowerCase() === 'l') { lang = lang === 'en' ? 'zh' : 'en'; }
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(e.key.toLowerCase())) e.preventDefault();
+});
+addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+cv.addEventListener('mousemove', (e) => {
+  const r = cv.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) * (W / r.width);
+  mouse.y = (e.clientY - r.top) * (H / r.height);
+});
+cv.addEventListener('mousedown', () => {
+  if (state.screen === 'title') startPlay();
+  else if (state.screen === 'win' || state.screen === 'lose') restart();
+});
+function startPlay() {
+  state.screen = 'play';
+  startDrone();
+  showMsg(T().goal, 4);
+  statusEl.textContent = T().goal;
+}
+function restart() { const s = state.seed; state = newGame((s + 7) % 100000); state.screen = 'play'; startDrone(); }
+
+/* ---------- update ---------- */
+function step(dt) {
+  if (state.screen !== 'play') return;
+  const p = state.player, t = T();
+  state.t += dt;
+  state.timeLeft = Math.max(0, NIGHT_SECONDS - state.t);
+  if (state.timeLeft <= 0) { endGame('time'); return; }
+  if (state.msgT > 0) state.msgT -= dt;
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 3);
+  if (state.flash > 0) state.flash = Math.max(0, state.flash - dt * 2);
+
+  // movement
+  let mx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+  let my = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+  const ml = Math.hypot(mx, my);
+  if (ml > 0) { mx /= ml; my /= ml; p.moving = true; } else p.moving = false;
+  p.x += mx * p.speed * dt; p.y += my * p.speed * dt;
+  collideCircleWalls(p, p.r);
+  p.aim = Math.atan2(mouse.y - p.y, mouse.x - p.x);
+
+  // battery
+  if (state.torchOn) state.battery = Math.max(0, state.battery - dt * 2.2);
+  if (state.battery <= 0) state.torchOn = false;
+  if (state.battery < 20 && state.torchOn && Math.random() < dt * 0.5) showMsg(t.lowBattery, 1.2);
+
+  // sanity: drains in dark, faster near the entity; recovers a little in torchlight when safe
+  const e = state.entity;
+  const ed = dist(p.x, p.y, e.x, e.y);
+  let drain = state.torchOn ? 0.55 : 1.6;
+  if (ed < 260) drain += (260 - ed) / 60;
+  if (e.state === 'lunge') drain += 2.5;
+  state.sanity = clamp(state.sanity - drain * dt, 0, MAX_SANITY);
+  if (state.sanity < 25 && Math.random() < dt * 0.4) showMsg(t.lowSanity, 1.5);
+  if (state.sanity <= 0) { endGame('caught'); return; }
+
+  // candles
+  for (const c of state.candles) {
+    c.flick += dt * 6;
+    if (!c.taken && dist(p.x, p.y, c.x, c.y) < 34) {
+      c.taken = true; addScore(100); blip(660, 0.25, 'sine', 0.2, 990);
+      const got = state.candles.filter((x) => x.taken).length;
+      if (got === 5) { showMsg(t.doorOpen, 3); blip(523, 0.4, 'triangle', 0.2, 784); }
+      else showMsg((lang === 'en' ? 'Candle ' + got + ' of 5 lit.' : '已点亮 ' + got + ' / 5 支蜡烛。'), 2);
+    }
+  }
+  // batteries
+  for (const b of state.batteries) {
+    if (!b.taken && dist(p.x, p.y, b.x, b.y) < 32) {
+      b.taken = true; state.battery = MAX_BATTERY; addScore(25); blip(520, 0.15, 'square', 0.12, 780);
+    }
+  }
+
+  // the entity: stalks, then lunges when close; half-seen in the dark
+  e.cool -= dt;
+  const allCandles = state.candles.every((c) => c.taken);
+  const espeed = e.speed + (allCandles ? 26 : 0) + (state.candles.filter((c) => c.taken).length * 6);
+  if (e.state === 'stalk') {
+    const dx = p.x - e.x, dy = p.y - e.y, d = Math.hypot(dx, dy) || 1;
+    // it drifts toward you, but pauses when your torch is on it
+    const inCone = angleInCone(p, e);
+    const sp = inCone && state.torchOn ? espeed * 0.25 : espeed;
+    e.x += (dx / d) * sp * dt; e.y += (dy / d) * sp * dt;
+    if (d < 150 && e.cool <= 0) { e.state = 'lunge'; e.lunge = 0.55; }
+  } else if (e.state === 'lunge') {
+    const dx = p.x - e.x, dy = p.y - e.y, d = Math.hypot(dx, dy) || 1;
+    e.x += (dx / d) * 420 * dt; e.y += (dy / d) * 420 * dt;
+    e.lunge -= dt;
+    if (e.lunge <= 0) { e.state = 'stalk'; e.cool = 1.6; }
+  }
+  collideCircleWalls(e, e.r);
+  // caught?
+  if (dist(p.x, p.y, e.x, e.y) < p.r + e.r + 2) {
+    state.hearts -= 1; state.sanity = Math.max(0, state.sanity - 30);
+    state.shake = 1; state.flash = 1; sting();
+    if (state.hearts <= 0) { endGame('caught'); return; }
+    // it melts back into the dark
+    e.x = 640 + (Math.random() < 0.5 ? -1 : 1) * 420; e.y = 110;
+    e.state = 'stalk'; e.cool = 2.5;
+    showMsg(lang === 'en' ? 'It touched you!' : '它碰到你了！', 2);
+  }
+  // heartbeat + whispers when it is near
+  heartbeatTimer -= dt;
+  if (ed < 320 && heartbeatTimer <= 0) { heartbeat(); heartbeatTimer = ed < 160 ? 0.55 : 0.95; }
+  state.whisperT -= dt;
+  if (state.whisperT <= 0) { state.whisperT = 7 + Math.random() * 8; if (ed > 300) blip(1200 + Math.random() * 800, 0.4, 'sine', 0.03, 900); }
+
+  // exit door
+  if (allCandles && p.y > 640 && p.x > DOOR.x && p.x < DOOR.x + DOOR.w) { endGame('win'); return; }
+  if (!allCandles && p.y > 640 && p.x > DOOR.x - 20 && p.x < DOOR.x + DOOR.w + 20 && state.msgT <= 0) showMsg(t.doorLocked, 2);
+}
+function angleInCone(p, e) {
+  const a = Math.atan2(e.y - p.y, e.x - p.x);
+  let d = a - p.aim;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return Math.abs(d) < 0.42 && dist(p.x, p.y, e.x, e.y) < 340;
+}
+function endGame(kind) {
+  if (kind === 'win') {
+    state.screen = 'win';
+    const bonus = Math.round(state.timeLeft) * 5 + Math.round(state.sanity);
+    addScore(bonus);
+    blip(523, 0.3, 'triangle', 0.2, 784); setTimeout(() => blip(659, 0.4, 'triangle', 0.2, 880), 200);
+  } else {
+    state.screen = 'lose'; state.loseKind = kind; sting();
+  }
+  if (state.score > best) { best = state.score; try { localStorage.setItem('hollowhouse_best', String(best)); } catch (e) {} }
+  statusEl.textContent = state.screen === 'win' ? T().win : T().lose;
+}
+/* ---------- rendering ---------- */
+const lightCv = document.createElement('canvas');
+lightCv.width = W; lightCv.height = H;
+const lctx = lightCv.getContext('2d');
+
+function clockText() {
+  const mins = 60 + Math.floor(state.t / 50 * 60); // 1:00 -> 3:00 over 100s
+  const hh = 1 + Math.floor((state.t / NIGHT_SECONDS) * 2);
+  const mm = Math.floor(((state.t / NIGHT_SECONDS) * 2 % 1) * 60);
+  return hh + ':' + String(mm).padStart(2, '0') + ' AM';
+}
+function drawFloor() {
+  ctx.fillStyle = '#171310'; ctx.fillRect(0, 0, W, H);
+  // wooden floorboards
+  ctx.strokeStyle = 'rgba(90,70,50,0.25)'; ctx.lineWidth = 1;
+  for (let y = 60; y < H; y += 34) { ctx.beginPath(); ctx.moveTo(40, y); ctx.lineTo(1240, y); ctx.stroke(); }
+  for (let x = 60; x < W; x += 90) { ctx.beginPath(); ctx.moveTo(x, 40); ctx.lineTo(x, 680); ctx.stroke(); }
+  // rugs
+  ctx.fillStyle = '#2a1416'; ctx.fillRect(180, 300, 260, 130);
+  ctx.fillStyle = '#141c26'; ctx.fillRect(980, 300, 200, 120);
+  ctx.strokeStyle = '#4a2a2e'; ctx.strokeRect(180, 300, 260, 130);
+  // room labels
+  ctx.font = '13px Georgia, serif'; ctx.fillStyle = 'rgba(200,180,150,0.5)'; ctx.textAlign = 'center';
+  for (const r of ROOM_LABELS) ctx.fillText(lang === 'en' ? r.en : r.zh, r.x, r.y);
+  // furniture silhouettes (dark shapes)
+  ctx.fillStyle = '#0d0b0a';
+  ctx.fillRect(90, 90, 120, 40);   // foyer chest
+  ctx.fillRect(1080, 90, 110, 46); // bedroom bed
+  ctx.fillRect(1120, 300, 90, 50); // study desk
+  ctx.fillRect(100, 500, 150, 60); // kitchen counter
+  ctx.fillRect(700, 500, 120, 40); // kitchen table
+  // front door
+  const open = state.candles.every((c) => c.taken);
+  ctx.fillStyle = open ? '#3a2a10' : '#241a10';
+  ctx.fillRect(DOOR.x, DOOR.y - 6, DOOR.w, 20);
+  ctx.fillStyle = open ? '#e8b64c' : '#6b5636';
+  ctx.font = 'bold 15px Georgia, serif';
+  ctx.fillText(open ? '✦ EXIT ✦' : '— DOOR —', DOOR.x + DOOR.w / 2, DOOR.y + 28);
+}
+function drawWalls() {
+  ctx.fillStyle = '#33241a';
+  for (const w of WALLS) ctx.fillRect(w.x, w.y, w.w, w.h);
+  ctx.fillStyle = '#4a3423';
+  for (const w of WALLS) ctx.fillRect(w.x, w.y, w.w, 3);
+}
+function drawPickups() {
+  for (const c of state.candles) {
+    if (c.taken) continue;
+    const fl = 0.7 + Math.sin(c.flick) * 0.3;
+    // candle glow
+    const g = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 46);
+    g.addColorStop(0, 'rgba(255,190,80,' + (0.5 * fl) + ')'); g.addColorStop(1, 'rgba(255,190,80,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(c.x, c.y, 46, 0, 7); ctx.fill();
+    ctx.fillStyle = '#e8e0d0'; ctx.fillRect(c.x - 3, c.y - 10, 6, 14);
+    ctx.fillStyle = '#ffb84d'; ctx.beginPath(); ctx.arc(c.x, c.y - 14, 4 + fl, 0, 7); ctx.fill();
+  }
+  for (const b of state.batteries) {
+    if (b.taken) continue;
+    ctx.fillStyle = '#2f6b2f'; ctx.fillRect(b.x - 8, b.y - 5, 16, 10);
+    ctx.fillStyle = '#7fd07f'; ctx.fillRect(b.x + 8, b.y - 3, 3, 6);
+    ctx.fillStyle = '#cfe8cf'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('+', b.x, b.y + 3);
+  }
+}
+function drawEntity() {
+  const e = state.entity, p = state.player;
+  const d = dist(p.x, p.y, e.x, e.y);
+  const inCone = angleInCone(p, e) && state.torchOn;
+  // half-seen: faint silhouette always, clear only in torchlight
+  const alpha = inCone ? 0.95 : clamp(0.5 - d / 1200, 0.14, 0.35);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  // tall black figure
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.ellipse(e.x, e.y + 6, 15, 30, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(e.x, e.y - 26, 11, 0, 7); ctx.fill();
+  // long arms
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(e.x - 12, e.y - 8); ctx.lineTo(e.x - 22, e.y + 22); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(e.x + 12, e.y - 8); ctx.lineTo(e.x + 22, e.y + 22); ctx.stroke();
+  // pale eyes — the only thing that always shows
+  ctx.globalAlpha = inCone ? 1 : Math.max(0.65, alpha + 0.45);
+  ctx.fillStyle = '#e8f0ff';
+  ctx.beginPath(); ctx.arc(e.x - 4, e.y - 28, 3, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(e.x + 4, e.y - 28, 3, 0, 7); ctx.fill();
+  ctx.restore();
+  if (e.state === 'lunge') {
+    ctx.save(); ctx.globalAlpha = 0.25; ctx.strokeStyle = '#ff2222'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(e.x, e.y, 30 + Math.random() * 6, 0, 7); ctx.stroke(); ctx.restore();
+  }
+}
+function drawPlayer() {
+  const p = state.player;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.beginPath(); ctx.ellipse(0, 10, 14, 6, 0, 0, 7); ctx.fill();
+  // body
+  ctx.fillStyle = '#c8b890'; ctx.beginPath(); ctx.arc(0, 0, p.r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#3a2c1c'; ctx.beginPath(); ctx.arc(0, -3, 8, 0, 7); ctx.fill();
+  // torch direction tick
+  ctx.strokeStyle = '#ffe9a8'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(p.aim) * 20, Math.sin(p.aim) * 20); ctx.stroke();
+  ctx.restore();
+}
+function drawDarkness() {
+  // darkness layer with a hole cut for the torch cone + candle glows
+  lctx.clearRect(0, 0, W, H);
+  lctx.fillStyle = 'rgba(2,2,6,0.965)';
+  lctx.fillRect(0, 0, W, H);
+  lctx.globalCompositeOperation = 'destination-out';
+  const p = state.player;
+  if (state.torchOn && state.battery > 0) {
+    const flick = 0.92 + Math.random() * 0.08;
+    const range = 330 * flick;
+    // cone wedge, drawn in the player's local (rotated) space so the
+    // gradient is centred on the player, not on the world origin
+    lctx.save();
+    lctx.translate(p.x, p.y); lctx.rotate(p.aim);
+    const grad = lctx.createRadialGradient(0, 0, 10, 0, 0, range);
+    grad.addColorStop(0, 'rgba(0,0,0,0.97)');
+    grad.addColorStop(0.55, 'rgba(0,0,0,0.8)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.beginPath(); lctx.moveTo(0, 0);
+    lctx.arc(0, 0, range, -0.42, 0.42); lctx.closePath();
+    lctx.fillStyle = grad; lctx.fill();
+    lctx.restore();
+    // small glow around player
+    const g2 = lctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 70);
+    g2.addColorStop(0, 'rgba(0,0,0,0.9)'); g2.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.fillStyle = g2; lctx.beginPath(); ctx.arc; lctx.arc(p.x, p.y, 70, 0, 7); lctx.fill();
+  } else {
+    const g2 = lctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 46);
+    g2.addColorStop(0, 'rgba(0,0,0,0.75)'); g2.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.fillStyle = g2; lctx.beginPath(); lctx.arc(p.x, p.y, 46, 0, 7); lctx.fill();
+  }
+  // candle light holes
+  for (const c of state.candles) {
+    if (c.taken) continue;
+    const g = lctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 60);
+    g.addColorStop(0, 'rgba(0,0,0,0.85)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.fillStyle = g; lctx.beginPath(); lctx.arc(c.x, c.y, 60, 0, 7); lctx.fill();
+  }
+  // door glow when open
+  if (state.candles.every((c) => c.taken)) {
+    const g = lctx.createRadialGradient(DOOR.x + 80, DOOR.y, 2, DOOR.x + 80, DOOR.y, 110);
+    g.addColorStop(0, 'rgba(0,0,0,0.9)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    lctx.fillStyle = g; lctx.beginPath(); lctx.arc(DOOR.x + 80, DOOR.y, 110, 0, 7); lctx.fill();
+  }
+  lctx.globalCompositeOperation = 'source-over';
+  ctx.drawImage(lightCv, 0, 0);
+}
+function drawHUD() {
+  const t = T();
+  ctx.textAlign = 'left';
+  // top bar
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, 46);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 18px Georgia, serif';
+  ctx.fillText('♥'.repeat(state.hearts) + '♡'.repeat(Math.max(0, 3 - state.hearts)), 16, 30);
+  // sanity bar
+  ctx.fillStyle = '#3a2a4a'; ctx.fillRect(150, 14, 150, 16);
+  ctx.fillStyle = state.sanity < 25 ? '#b03a5a' : '#8a6fc0';
+  ctx.fillRect(150, 14, 150 * state.sanity / MAX_SANITY, 16);
+  ctx.strokeStyle = '#cbb'; ctx.strokeRect(150, 14, 150, 16);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = '13px Georgia, serif';
+  ctx.fillText(t.sanity, 150, 44);
+  // battery bar
+  ctx.fillStyle = '#24303a'; ctx.fillRect(330, 14, 130, 16);
+  ctx.fillStyle = state.battery < 20 ? '#c07a2a' : '#e8b64c';
+  ctx.fillRect(330, 14, 130 * state.battery / MAX_BATTERY, 16);
+  ctx.strokeStyle = '#cbb'; ctx.strokeRect(330, 14, 130, 16);
+  ctx.fillText(t.battery + (state.torchOn ? ' ●' : ' ○'), 330, 44);
+  // candles + clock + score
+  ctx.font = 'bold 18px Georgia, serif'; ctx.fillStyle = '#ffd27a';
+  const got = state.candles.filter((c) => c.taken).length;
+  ctx.fillText('🕯 ' + got + ' / 5', 500, 30);
+  ctx.fillStyle = '#e8dcc0';
+  ctx.fillText(clockText(), 640, 30);
+  ctx.fillText(t.score + ': ' + state.score, 800, 30);
+  ctx.fillStyle = '#cbb'; ctx.font = '13px Georgia, serif';
+  ctx.fillText('L: ' + (lang === 'en' ? '中文' : 'EN') + '   ·   M: ' + (muted ? '✕' : '♪'), 1010, 30);
+  // message line
+  if (state.msgT > 0 && state.msg) {
+    ctx.textAlign = 'center'; ctx.font = 'italic 19px Georgia, serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(280, 640, 720, 34);
+    ctx.fillStyle = '#f0e0b8'; ctx.fillText(state.msg, 640, 663);
+  }
+  // low sanity vignette pulse
+  if (state.sanity < 30 && state.screen === 'play') {
+    const a = (30 - state.sanity) / 30 * (0.25 + 0.15 * Math.sin(state.t * 6));
+    ctx.fillStyle = 'rgba(120,0,20,' + a.toFixed(3) + ')'; ctx.fillRect(0, 0, W, H);
+  }
+  if (state.flash > 0) { ctx.fillStyle = 'rgba(180,0,0,' + (state.flash * 0.35).toFixed(3) + ')'; ctx.fillRect(0, 0, W, H); }
+}
+function drawTitle() {
+  ctx.fillStyle = '#050403'; ctx.fillRect(0, 0, W, H);
+  // haunted house silhouette
+  ctx.fillStyle = '#0d0a08';
+  ctx.fillRect(440, 300, 400, 260);
+  ctx.beginPath(); ctx.moveTo(400, 300); ctx.lineTo(640, 170); ctx.lineTo(880, 300); ctx.closePath(); ctx.fill();
+  ctx.fillRect(600, 130, 80, 90); // chimney
+  // lit windows
+  ctx.fillStyle = 'rgba(255,190,80,0.9)';
+  ctx.fillRect(490, 350, 60, 70); ctx.fillRect(730, 350, 60, 70); ctx.fillRect(610, 450, 60, 90);
+  ctx.fillStyle = '#050403';
+  ctx.fillRect(515, 350, 6, 70); ctx.fillRect(755, 350, 6, 70); // window bars
+  // pale moon
+  ctx.fillStyle = '#e8e4d0'; ctx.beginPath(); ctx.arc(1080, 110, 52, 0, 7); ctx.fill();
+  ctx.fillStyle = '#050403'; ctx.beginPath(); ctx.arc(1062, 100, 46, 0, 7); ctx.fill();
+  // the figure, half-seen at the door
+  ctx.fillStyle = '#000'; ctx.beginPath(); ctx.ellipse(640, 520, 16, 34, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(640, 478, 11, 0, 7); ctx.fill();
+  ctx.fillStyle = '#e8f0ff';
+  ctx.beginPath(); ctx.arc(636, 476, 2.4, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(644, 476, 2.4, 0, 7); ctx.fill();
+  // title text
+  const t = T();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#c8102e'; ctx.font = 'bold 64px Georgia, serif';
+  ctx.fillText(t.title, 640, 110);
+  ctx.fillStyle = '#b8a888'; ctx.font = 'italic 22px Georgia, serif';
+  ctx.fillText(t.sub, 640, 148);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = '20px Georgia, serif';
+  ctx.fillText(t.goal, 640, 620);
+  ctx.fillStyle = '#ffd27a'; ctx.font = 'bold 22px Georgia, serif';
+  ctx.fillText(t.start, 640, 660);
+  ctx.fillStyle = '#8a8070'; ctx.font = '15px Georgia, serif';
+  ctx.fillText(t.how, 640, 690);
+}
+function drawEnd(win) {
+  ctx.fillStyle = win ? 'rgba(10,20,12,0.92)' : 'rgba(12,2,4,0.92)';
+  ctx.fillRect(0, 0, W, H);
+  const t = T();
+  ctx.textAlign = 'center';
+  if (!win) {
+    // the figure looms
+    ctx.fillStyle = '#000'; ctx.beginPath(); ctx.ellipse(640, 330, 60, 150, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(640, 150, 44, 0, 7); ctx.fill();
+    ctx.fillStyle = '#e8f0ff';
+    ctx.beginPath(); ctx.arc(624, 146, 8, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(656, 146, 8, 0, 7); ctx.fill();
+  } else {
+    ctx.fillStyle = '#e8b64c'; ctx.font = '90px Georgia, serif'; ctx.fillText('☀', 640, 260);
+  }
+  ctx.fillStyle = win ? '#8fd07a' : '#c8102e';
+  ctx.font = 'bold 58px Georgia, serif';
+  ctx.fillText(win ? t.win : (state.loseKind === 'time' ? t.loseTime : t.lose), 640, 420);
+  ctx.fillStyle = '#d8cbb0'; ctx.font = 'italic 22px Georgia, serif';
+  ctx.fillText(win ? t.winSub : (state.loseKind === 'time' ? t.loseTimeSub : t.loseSub), 640, 462);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = '24px Georgia, serif';
+  const bonus = win ? (t.timeLeft + ': ' + Math.ceil(state.timeLeft) + 's') : '';
+  ctx.fillText(t.score + ': ' + state.score + '   ·   ' + t.best + ': ' + best + (bonus ? '   ·   ' + bonus : ''), 640, 520);
+  ctx.fillStyle = '#ffd27a'; ctx.font = 'bold 22px Georgia, serif';
+  ctx.fillText(t.again, 640, 580);
+}
+function drawPaused() {
+  ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.fillStyle = '#e8dcc0';
+  ctx.font = 'bold 48px Georgia, serif'; ctx.fillText(T().paused, 640, 340);
+  ctx.font = '20px Georgia, serif'; ctx.fillText(T().pressP, 640, 390);
+}
+function render() {
+  ctx.save();
+  if (state.shake > 0) ctx.translate((Math.random() - 0.5) * state.shake * 14, (Math.random() - 0.5) * state.shake * 14);
+  if (state.screen === 'title') { drawTitle(); ctx.restore(); return; }
+  drawFloor(); drawPickups(); drawEntity(); drawPlayer(); drawWalls(); drawDarkness(); drawHUD();
+  if (state.screen === 'win') drawEnd(true);
+  else if (state.screen === 'lose') drawEnd(false);
+  else if (state.screen === 'paused') drawPaused();
+  ctx.restore();
+}
+
+/* ---------- screenshot staging (?shot=start|play|win|lose) ---------- */
+function stageShot(name) {
+  const q = new URLSearchParams(location.search);
+  const seed = Number(q.get('seed') || 7);
+  state = newGame(seed);
+  if (name === 'play') {
+    state.screen = 'play';
+    state.player.x = 500; state.player.y = 380; state.player.aim = -0.19; // torch aimed at the entity
+    state.candles[0].taken = true; state.candles[2].taken = true;
+    state.score = 200; state.sanity = 72; state.battery = 64; state.t = 34;
+    state.entity.x = 760; state.entity.y = 330; state.entity.state = 'stalk';
+    showMsg(T().goal, 99);
+  } else if (name === 'win') {
+    state.screen = 'win';
+    state.candles.forEach((c) => { c.taken = true; });
+    state.score = 740; state.sanity = 58; state.timeLeft = 22; state.t = 78;
+  } else if (name === 'lose') {
+    state.screen = 'lose'; state.loseKind = 'caught';
+    state.hearts = 0; state.sanity = 0; state.score = 310;
+    state.entity.x = 640; state.entity.y = 330;
+  } else {
+    state.screen = 'title';
+  }
+  render();
+}
+
+/* ---------- main loop ---------- */
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = (W * s) + 'px'; cv.style.height = (H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  step(dt); render();
+  requestAnimationFrame(loop);
+}
+const shotQ = new URLSearchParams(location.search).get('shot');
+/* debug/test hook: read-only live view of the game state (also used by ?shot staging checks) */
+Object.defineProperty(window, '__hh', { get: () => ({ state, T, lang }) });
+if (shotQ) { stageShot(shotQ); }
+else { requestAnimationFrame(loop); }
+
+</script>
+</body>
+</html>
